@@ -4,7 +4,7 @@ ZIPNEX is an original, fast Android file and archive utility built with Kotlin a
 
 ## Features
 
-- Fast Storage Access Framework browser
+- Fast storage browser with Android 11+ all-files access; earlier Android versions grant access to a chosen folder
 - Browse, search, rename, copy, move, delete, and open files
 - Create folders
 - Extract ZIP and inspect APK/ZIP entries
@@ -14,6 +14,8 @@ ZIPNEX is an original, fast Android file and archive utility built with Kotlin a
 - GitHub Actions automatic APK builds
 
 ZIPNEX does not include the proprietary assets or exact UI of ZArchiver or MT Manager. APK and ZIP inspection is intentionally limited to safe archive operations; it does not bypass APK signing, permissions, DRM, or application protections.
+
+On Android 11 and later, tap **Allow file access** and enable **Allow access to manage all files** in Android Settings. The app then opens shared storage directly. On older Android versions, select the folder to grant access to.
 
 ## Build
 

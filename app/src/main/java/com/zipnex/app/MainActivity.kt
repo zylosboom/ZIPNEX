@@ -3,8 +3,11 @@ package com.zipnex.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,12 +30,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.zipnex.app.ui.theme.ZipnexTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.text.CharacterIterator
 import java.text.StringCharacterIterator
 import java.util.Locale
@@ -74,8 +84,10 @@ private val labels = mapOf(
     "editor" to mapOf("en" to "Editor", "ar" to "المحرر"),
     "settings" to mapOf("en" to "Settings", "ar" to "الإعدادات"),
     "chooseFolder" to mapOf("en" to "Choose a folder", "ar" to "اختر مجلداً"),
-    "chooseFolderHint" to mapOf("en" to "ZIPNEX uses Android storage access so files remain under your control.", "ar" to "يستخدم ZIPNEX صلاحيات التخزين الخاصة بأندرويد ليبقى كل شيء تحت سيطرتك."),
-    "openFolder" to mapOf("en" to "Open folder", "ar" to "فتح مجلد"),
+    "chooseFolderHint" to mapOf("en" to "Grant ZIPNEX storage access. On Android 11+, confirm “Allow access to manage all files” in Settings.", "ar" to "امنح ZIPNEX صلاحية التخزين. في أندرويد 11 أو أحدث، أكّد «السماح بإدارة جميع الملفات» من الإعدادات."),
+    "openFolder" to mapOf("en" to "Choose folder", "ar" to "اختيار مجلد"),
+    "grantAccess" to mapOf("en" to "Allow file access", "ar" to "السماح بالوصول للملفات"),
+    "storageAccess" to mapOf("en" to "File access", "ar" to "الوصول للملفات"),
     "newFolder" to mapOf("en" to "New folder", "ar" to "مجلد جديد"),
     "extract" to mapOf("en" to "Extract", "ar" to "فك الضغط"),
     "copy" to mapOf("en" to "Copy", "ar" to "نسخ"),
@@ -90,6 +102,7 @@ private val labels = mapOf(
     "dark" to mapOf("en" to "Dark mode", "ar" to "الوضع الداكن"),
     "newText" to mapOf("en" to "New text", "ar" to "ملف نصي جديد"),
     "emptyFolder" to mapOf("en" to "This folder is empty", "ar" to "هذا المجلد فارغ"),
+    "accessError" to mapOf("en" to "File access is unavailable. Grant access in Android Settings.", "ar" to "الوصول للملفات غير متاح. امنح الصلاحية من إعدادات أندرويد."),
     "searchHint" to mapOf("en" to "Search names and text", "ar" to "ابحث في الأسماء والنصوص"),
     "noResults" to mapOf("en" to "No results", "ar" to "لا توجد نتائج"),
     "textEditor" to mapOf("en" to "Text editor", "ar" to "محرر النصوص"),
@@ -114,8 +127,23 @@ fun ZipnexApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
-    var rootUri by remember { mutableStateOf<Uri?>(null) }
-    var currentDir by remember { mutableStateOf<DocumentFile?>(null) }
+    val hasAllFilesAccess = {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+    }
+    var allFilesAccess by remember { mutableStateOf(hasAllFilesAccess()) }
+    val savedTreeUri = remember {
+        context.getSharedPreferences("zipnex", Context.MODE_PRIVATE)
+            .getString("tree_uri", null)?.let(Uri::parse)
+    }
+    var currentDir by remember {
+        mutableStateOf(
+            when {
+                allFilesAccess -> DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+                savedTreeUri != null -> DocumentFile.fromTreeUri(context, savedTreeUri)
+                else -> null
+            }
+        )
+    }
     var files by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
     var searchText by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
@@ -130,9 +158,26 @@ fun ZipnexApp(
 
     fun refresh() {
         val dir = currentDir
-        files = dir?.listFiles()?.sortedWith(
-            compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name.orEmpty().lowercase() }
-        ) ?: emptyList()
+        if (dir == null) {
+            files = emptyList()
+            return
+        }
+        scope.launch {
+            try {
+                val listing = withContext(Dispatchers.IO) {
+                    dir.listFiles().sortedWith(
+                        compareBy<DocumentFile> { !it.isDirectory }
+                            .thenBy { it.name.orEmpty().lowercase() }
+                    )
+                }
+                if (currentDir?.uri == dir.uri) files = listing
+            } catch (_: SecurityException) {
+                if (currentDir?.uri == dir.uri) {
+                    files = emptyList()
+                    showToast(tr(language, "accessError"))
+                }
+            }
+        }
     }
 
     fun showToast(message: String) =
@@ -145,9 +190,38 @@ fun ZipnexApp(
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(uri, flags)
-            rootUri = uri
+            context.getSharedPreferences("zipnex", Context.MODE_PRIVATE)
+                .edit().putString("tree_uri", uri.toString()).apply()
             currentDir = DocumentFile.fromTreeUri(context, uri)
-            refresh()
+        }
+    }
+
+    val storageSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        allFilesAccess = hasAllFilesAccess()
+        if (allFilesAccess) {
+            currentDir = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+        } else if (currentDir?.uri?.scheme == "file") {
+            currentDir = savedTreeUri?.let { DocumentFile.fromTreeUri(context, it) }
+        }
+    }
+
+    fun requestFileAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appSettings = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            try {
+                storageSettingsLauncher.launch(appSettings)
+            } catch (_: android.content.ActivityNotFoundException) {
+                storageSettingsLauncher.launch(
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                )
+            }
+        } else {
+            folderLauncher.launch(null)
         }
     }
 
@@ -178,7 +252,7 @@ fun ZipnexApp(
         if (uri != null) {
             try {
                 val name = getDisplayName(context, uri) ?: "text"
-                val text = context.contentResolver.openInputStream(uri)?.use {
+                val text = openInputStream(context, uri)?.use {
                     it.bufferedReader().readText()
                 } ?: ""
                 editorUri = uri
@@ -198,7 +272,7 @@ fun ZipnexApp(
             scope.launch(Dispatchers.IO) {
                 var count = 0
                 try {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
+                    openInputStream(context, uri)?.use { input ->
                         ZipInputStream(input).use { zip ->
                             while (zip.nextEntry != null) count++
                         }
@@ -213,6 +287,10 @@ fun ZipnexApp(
                 }
             }
         }
+    }
+
+    LaunchedEffect(currentDir?.uri) {
+        refresh()
     }
 
     Scaffold(
@@ -275,15 +353,14 @@ fun ZipnexApp(
                     language = language,
                     currentDir = currentDir,
                     files = files,
-                    onChooseFolder = { folderLauncher.launch(null) },
+                    onChooseFolder = { requestFileAccess() },
                     onRefresh = { refresh() },
                     onOpen = { file ->
                         if (file.isDirectory) {
                             currentDir = file
-                            refresh()
                         } else if (isTextFile(file.name)) {
                             scope.launch(Dispatchers.IO) {
-                                val text = context.contentResolver.openInputStream(file.uri)?.use {
+                                val text = openInputStream(context, file.uri)?.use {
                                     it.bufferedReader().readText()
                                 } ?: ""
                                 withContext(Dispatchers.Main) {
@@ -296,7 +373,10 @@ fun ZipnexApp(
                         } else {
                             try {
                                 val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(file.uri, context.contentResolver.getType(file.uri))
+                                    setDataAndType(
+                                        shareableUri(context, file.uri),
+                                        mimeType(context, file.uri)
+                                    )
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(intent, tr(language, "open")))
@@ -330,12 +410,14 @@ fun ZipnexApp(
                     onOpen = { file ->
                         if (file.isDirectory) {
                             currentDir = file
-                            refresh()
                             selectedTab = 0
                         } else {
                             try {
                                 val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(file.uri, context.contentResolver.getType(file.uri))
+                                    setDataAndType(
+                                        shareableUri(context, file.uri),
+                                        mimeType(context, file.uri)
+                                    )
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(intent)
@@ -360,7 +442,7 @@ fun ZipnexApp(
                             showToast(tr(language, "openText"))
                         } else {
                             try {
-                                context.contentResolver.openOutputStream(uri, "wt")?.use {
+                                openOutputStream(context, uri, truncate = true)?.use {
                                     it.writer().use { writer -> writer.write(editorText) }
                                 }
                                 showToast(tr(language, "save"))
@@ -377,7 +459,8 @@ fun ZipnexApp(
                     apkInfo = apkInfo,
                     onLanguageChange = onLanguageChange,
                     onDarkModeChange = onDarkModeChange,
-                    onInspect = { apkInspectLauncher.launch(arrayOf("application/*")) }
+                    onInspect = { apkInspectLauncher.launch(arrayOf("application/*")) },
+                    onStorageAccess = { requestFileAccess() }
                 )
             }
         }
@@ -540,7 +623,7 @@ fun FilesScreen(
             Spacer(Modifier.height(8.dp))
             Text(tr(language, "chooseFolderHint"), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onChooseFolder) { Text(tr(language, "openFolder")) }
+            Button(onClick = onChooseFolder) { Text(tr(language, "grantAccess")) }
         }
     } else {
         if (files.isEmpty()) {
@@ -664,7 +747,8 @@ fun SettingsScreen(
     apkInfo: String,
     onLanguageChange: (String) -> Unit,
     onDarkModeChange: (Boolean) -> Unit,
-    onInspect: () -> Unit
+    onInspect: () -> Unit,
+    onStorageAccess: () -> Unit
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         item {
@@ -693,6 +777,10 @@ fun SettingsScreen(
                 Switch(checked = darkMode, onCheckedChange = onDarkModeChange)
             }
             Spacer(Modifier.height(24.dp))
+            Text(tr(language, "storageAccess"), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onStorageAccess) { Text(tr(language, "grantAccess")) }
+            Spacer(Modifier.height(24.dp))
             Text(tr(language, "apkTools"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Button(onClick = onInspect) { Text(tr(language, "inspectZip")) }
@@ -705,9 +793,41 @@ fun SettingsScreen(
 }
 
 fun getDisplayName(context: Context, uri: Uri): String? {
+    if (uri.scheme == "file") return uri.lastPathSegment
     context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) return it.getString(0)
     }
+
+    fun openInputStream(context: Context, uri: Uri): InputStream? =
+        if (uri.scheme == "file") {
+            uri.path?.let(::FileInputStream)
+        } else {
+            context.contentResolver.openInputStream(uri)
+        }
+
+    fun openOutputStream(context: Context, uri: Uri, truncate: Boolean = true): OutputStream? =
+        if (uri.scheme == "file") {
+            uri.path?.let { FileOutputStream(it, !truncate) }
+        } else {
+            context.contentResolver.openOutputStream(uri, if (truncate) "wt" else "wa")
+        }
+
+    fun shareableUri(context: Context, uri: Uri): Uri =
+        if (uri.scheme == "file") {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                File(requireNotNull(uri.path))
+            )
+        } else {
+            uri
+        }
+
+    fun mimeType(context: Context, uri: Uri): String =
+        context.contentResolver.getType(uri)
+            ?: MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase())
+            ?: "*/*"
     return null
 }
 
@@ -741,7 +861,7 @@ suspend fun searchFiles(context: Context, root: DocumentFile, query: String): Li
             var match = name.lowercase(Locale.ROOT).contains(needle)
             if (!match && isTextFile(name) && file.length() <= 2 * 1024 * 1024) {
                 try {
-                    val text = context.contentResolver.openInputStream(file.uri)?.bufferedReader()?.use {
+                    val text = openInputStream(context, file.uri)?.bufferedReader()?.use {
                         it.readText()
                     }.orEmpty()
                     match = text.lowercase(Locale.ROOT).contains(needle)
@@ -766,8 +886,8 @@ fun copyDocument(context: Context, source: DocumentFile, destination: DocumentFi
                 context.contentResolver.getType(source.uri) ?: "application/octet-stream",
                 source.name ?: "file"
             ) ?: return false
-            context.contentResolver.openInputStream(source.uri)?.use { input ->
-                context.contentResolver.openOutputStream(target.uri)?.use { output ->
+            openInputStream(context, source.uri)?.use { input ->
+                openOutputStream(context, target.uri)?.use { output ->
                     input.copyTo(output)
                 }
             }
@@ -781,7 +901,7 @@ fun copyDocument(context: Context, source: DocumentFile, destination: DocumentFi
 fun extractZip(context: Context, archive: DocumentFile, destination: DocumentFile): String {
     var count = 0
     return try {
-        context.contentResolver.openInputStream(archive.uri)?.use { input ->
+        openInputStream(context, archive.uri)?.use { input ->
             ZipInputStream(input).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
@@ -808,7 +928,7 @@ fun extractZip(context: Context, archive: DocumentFile, destination: DocumentFil
                         val file = parent.findFile(parts.last())
                             ?: parent.createFile(type, parts.last())
                             ?: continue
-                        context.contentResolver.openOutputStream(file.uri)?.use { output ->
+                        openOutputStream(context, file.uri)?.use { output ->
                             BufferedOutputStream(output).use { buffered ->
                                 zip.copyTo(buffered)
                             }
