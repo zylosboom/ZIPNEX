@@ -156,6 +156,9 @@ fun ZipnexApp(
     var actionText by remember { mutableStateOf("") }
     var apkInfo by remember { mutableStateOf("") }
 
+    fun showToast(message: String) =
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
     fun refresh() {
         val dir = currentDir
         if (dir == null) {
@@ -179,9 +182,6 @@ fun ZipnexApp(
             }
         }
     }
-
-    fun showToast(message: String) =
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     val folderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -797,39 +797,39 @@ fun getDisplayName(context: Context, uri: Uri): String? {
     context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) return it.getString(0)
     }
-
-    fun openInputStream(context: Context, uri: Uri): InputStream? =
-        if (uri.scheme == "file") {
-            uri.path?.let(::FileInputStream)
-        } else {
-            context.contentResolver.openInputStream(uri)
-        }
-
-    fun openOutputStream(context: Context, uri: Uri, truncate: Boolean = true): OutputStream? =
-        if (uri.scheme == "file") {
-            uri.path?.let { FileOutputStream(it, !truncate) }
-        } else {
-            context.contentResolver.openOutputStream(uri, if (truncate) "wt" else "wa")
-        }
-
-    fun shareableUri(context: Context, uri: Uri): Uri =
-        if (uri.scheme == "file") {
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                File(requireNotNull(uri.path))
-            )
-        } else {
-            uri
-        }
-
-    fun mimeType(context: Context, uri: Uri): String =
-        context.contentResolver.getType(uri)
-            ?: MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase())
-            ?: "*/*"
     return null
 }
+
+fun openInputStream(context: Context, uri: Uri): InputStream? =
+    if (uri.scheme == "file") {
+        uri.path?.let(::FileInputStream)
+    } else {
+        context.contentResolver.openInputStream(uri)
+    }
+
+fun openOutputStream(context: Context, uri: Uri, truncate: Boolean = true): OutputStream? =
+    if (uri.scheme == "file") {
+        uri.path?.let { FileOutputStream(it, !truncate) }
+    } else {
+        context.contentResolver.openOutputStream(uri, if (truncate) "wt" else "wa")
+    }
+
+fun shareableUri(context: Context, uri: Uri): Uri =
+    if (uri.scheme == "file") {
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            File(requireNotNull(uri.path))
+        )
+    } else {
+        uri
+    }
+
+fun mimeType(context: Context, uri: Uri): String =
+    context.contentResolver.getType(uri)
+        ?: MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase())
+        ?: "*/*"
 
 fun isTextFile(name: String?): Boolean {
     val n = name?.lowercase() ?: return false
