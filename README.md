@@ -10,12 +10,12 @@ ZIPNEX is an original, fast Android file and archive utility built with Kotlin a
 - Extract ZIP and inspect APK/ZIP entries
 - Open and edit text, JSON, XML, Java, Kotlin, Markdown, and similar text files
 - English and Arabic interface
-- Light and dark themes
-- GitHub Actions automatic APK builds
+- System / light / dark appearance; System follows Android automatically
+- GitHub Actions debug APK builds on pushes and stable-signed release APKs on version tags
 
 ZIPNEX does not include the proprietary assets or exact UI of ZArchiver or MT Manager. APK and ZIP inspection is intentionally limited to safe archive operations; it does not bypass APK signing, permissions, DRM, or application protections.
 
-On Android 11 and later, tap **Allow file access** and enable **Allow access to manage all files** in Android Settings. The app then opens shared storage directly. On older Android versions, select the folder to grant access to.
+On Android 11 and later, tap **Allow file access** and enable **Allow access to manage all files** in Android Settings. This can access shared storage but Android still protects other apps’ private data, including most of `/Android/data` and `/Android/obb`; ZIPNEX does not bypass Android security. On older Android versions, select a folder to grant access to.
 
 ## Build
 
@@ -28,6 +28,6 @@ Requirements:
 ./gradlew assembleDebug
 ```
 
-The APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
+The APK is generated at `app/build/outputs/apk/debug/app-debug.apk` for local development.
 
-GitHub Actions builds the debug APK automatically for every push and pull request.
+GitHub Actions builds a debug APK on branch pushes and pull requests. Version-tag builds create a release APK using a stable signing key stored in repository Actions secrets (`ZIPNEX_KEYSTORE_BASE64`, `ZIPNEX_STORE_PASSWORD`, `ZIPNEX_KEY_PASSWORD`, `ZIPNEX_KEY_ALIAS`). Keep a secure backup of this signing key: every future install-over update must use the same package ID and signing key. ZIPNEX keeps its application ID stable and increments `versionCode` for updates, so Android preserves the app's private data for normal signed upgrades. Older debug APKs signed with a different key may not accept an in-place update; do not uninstall if you need to keep app-private data.

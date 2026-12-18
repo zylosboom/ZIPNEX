@@ -11,12 +11,25 @@ android {
         applicationId = "com.zipnex.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("ZIPNEX_KEYSTORE_FILE")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ZIPNEX_STORE_PASSWORD")
+                keyAlias = System.getenv("ZIPNEX_KEY_ALIAS")
+                keyPassword = System.getenv("ZIPNEX_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

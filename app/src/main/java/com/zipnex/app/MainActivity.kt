@@ -14,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +38,10 @@ import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.zipnex.app.ui.theme.ZipnexTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
@@ -49,6 +56,13 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
+data class FileItem(
+    val document: DocumentFile,
+    val name: String,
+    val isDirectory: Boolean,
+    val size: Long
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,20 +71,25 @@ class MainActivity : ComponentActivity() {
             var language by remember {
                 mutableStateOf(preferences.getString("language", "en") ?: "en")
             }
-            var darkMode by remember {
-                mutableStateOf(preferences.getBoolean("dark", false))
+            var themeMode by remember {
+                mutableStateOf(preferences.getString("theme_mode", "system") ?: "system")
+            }
+            val darkMode = when (themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
             }
             ZipnexTheme(darkTheme = darkMode) {
                 ZipnexApp(
                     language = language,
-                    darkMode = darkMode,
+                    themeMode = themeMode,
                     onLanguageChange = {
                         language = it
                         preferences.edit().putString("language", it).apply()
                     },
-                    onDarkModeChange = {
-                        darkMode = it
-                        preferences.edit().putBoolean("dark", it).apply()
+                    onThemeModeChange = {
+                        themeMode = it
+                        preferences.edit().putString("theme_mode", it).apply()
                     }
                 )
             }
@@ -99,7 +118,10 @@ private val labels = mapOf(
     "save" to mapOf("en" to "Save", "ar" to "حفظ"),
     "open" to mapOf("en" to "Open", "ar" to "فتح"),
     "language" to mapOf("en" to "Language", "ar" to "اللغة"),
-    "dark" to mapOf("en" to "Dark mode", "ar" to "الوضع الداكن"),
+    "dark" to mapOf("en" to "Appearance", "ar" to "المظهر"),
+    "themeSystem" to mapOf("en" to "System", "ar" to "حسب النظام"),
+    "themeLight" to mapOf("en" to "Light", "ar" to "فاتح"),
+    "themeDark" to mapOf("en" to "Dark", "ar" to "داكن"),
     "newText" to mapOf("en" to "New text", "ar" to "ملف نصي جديد"),
     "emptyFolder" to mapOf("en" to "This folder is empty", "ar" to "هذا المجلد فارغ"),
     "accessError" to mapOf("en" to "File access is unavailable. Grant access in Android Settings.", "ar" to "الوصول للملفات غير متاح. امنح الصلاحية من إعدادات أندرويد."),
@@ -120,9 +142,9 @@ fun tr(language: String, key: String): String =
 @OptIn(ExperimentalMaterial3Api::class)
 fun ZipnexApp(
     language: String,
-    darkMode: Boolean,
+    themeMode: String,
     onLanguageChange: (String) -> Unit,
-    onDarkModeChange: (Boolean) -> Unit
+    onThemeModeChange: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,9 +166,11 @@ fun ZipnexApp(
             }
         )
     }
-    var files by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var files by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var searchText by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchGeneration by remember { mutableIntStateOf(0) }
     var editorText by remember { mutableStateOf("") }
     var editorUri by remember { mutableStateOf<Uri?>(null) }
     var editorName by remember { mutableStateOf("") }
@@ -168,9 +192,17 @@ fun ZipnexApp(
         scope.launch {
             try {
                 val listing = withContext(Dispatchers.IO) {
-                    dir.listFiles().sortedWith(
-                        compareBy<DocumentFile> { !it.isDirectory }
-                            .thenBy { it.name.orEmpty().lowercase() }
+                    dir.listFiles().map { document ->
+                        val folder = document.isDirectory
+                        FileItem(
+                            document = document,
+                            name = document.name.orEmpty(),
+                            isDirectory = folder,
+                            size = if (folder) 0L else document.length()
+                        )
+                    }.sortedWith(
+                        compareBy<FileItem> { !it.isDirectory }
+                            .thenBy { it.name.lowercase(Locale.ROOT) }
                     )
                 }
                 if (currentDir?.uri == dir.uri) files = listing
@@ -250,17 +282,18 @@ fun ZipnexApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val name = getDisplayName(context, uri) ?: "text"
-                val text = openInputStream(context, uri)?.use {
-                    it.bufferedReader().readText()
-                } ?: ""
-                editorUri = uri
-                editorName = name
-                editorText = text
-                selectedTab = 2
-            } catch (e: Exception) {
-                showToast(e.message ?: "Cannot open file")
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        (getDisplayName(context, uri) ?: "text") to readTextLimited(context, uri)
+                    }
+                }
+                result.onSuccess { (name, text) ->
+                    editorUri = uri
+                    editorName = name
+                    editorText = text
+                    selectedTab = 2
+                }.onFailure { e -> showToast(e.message ?: "Cannot open file") }
             }
         }
     }
@@ -297,15 +330,23 @@ fun ZipnexApp(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text("ZIPNEX", style = MaterialTheme.typography.titleLarge)
-                        if (selectedTab == 0) {
-                            Text(
-                                currentDir?.name ?: tr(language, "chooseFolder"),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.zipnex_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(38.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("ZIPNEX", style = MaterialTheme.typography.titleLarge)
+                            if (selectedTab == 0) {
+                                Text(
+                                    currentDir?.name ?: tr(language, "chooseFolder"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 },
@@ -359,16 +400,16 @@ fun ZipnexApp(
                         if (file.isDirectory) {
                             currentDir = file
                         } else if (isTextFile(file.name)) {
-                            scope.launch(Dispatchers.IO) {
-                                val text = openInputStream(context, file.uri)?.use {
-                                    it.bufferedReader().readText()
-                                } ?: ""
-                                withContext(Dispatchers.Main) {
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { readTextLimited(context, file.uri) }
+                                }
+                                result.onSuccess { text ->
                                     editorUri = file.uri
                                     editorName = file.name ?: "text"
                                     editorText = text
                                     selectedTab = 2
-                                }
+                                }.onFailure { e -> showToast(e.message ?: "Cannot open file") }
                             }
                         } else {
                             try {
@@ -396,14 +437,20 @@ fun ZipnexApp(
                     query = searchText,
                     results = searchResults,
                     onQueryChange = { query ->
-                        searchText = query
+                        searchText = query.take(160)
+                        searchGeneration++
+                        val generation = searchGeneration
+                        searchJob?.cancel()
                         val dir = currentDir
                         if (dir == null || query.isBlank()) {
                             searchResults = emptyList()
                         } else {
-                            scope.launch(Dispatchers.IO) {
-                                val results = searchFiles(context, dir, query)
-                                withContext(Dispatchers.Main) { searchResults = results }
+                            searchJob = scope.launch(Dispatchers.IO) {
+                                delay(280)
+                                val results = searchFiles(context, dir, query.take(160))
+                                withContext(Dispatchers.Main) {
+                                    if (generation == searchGeneration) searchResults = results
+                                }
                             }
                         }
                     },
@@ -441,13 +488,17 @@ fun ZipnexApp(
                         if (uri == null) {
                             showToast(tr(language, "openText"))
                         } else {
-                            try {
-                                openOutputStream(context, uri, truncate = true)?.use {
-                                    it.writer().use { writer -> writer.write(editorText) }
+                            val content = editorText
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        openOutputStream(context, uri, truncate = true)?.use { output ->
+                                            output.writer().use { writer -> writer.write(content) }
+                                        } ?: error("Cannot write to this file")
+                                    }
                                 }
-                                showToast(tr(language, "save"))
-                            } catch (e: Exception) {
-                                showToast(e.message ?: "Cannot save")
+                                result.onSuccess { showToast(tr(language, "save")) }
+                                    .onFailure { e -> showToast(e.message ?: "Cannot save") }
                             }
                         }
                     }
@@ -455,10 +506,10 @@ fun ZipnexApp(
 
                 3 -> SettingsScreen(
                     language = language,
-                    darkMode = darkMode,
+                    themeMode = themeMode,
                     apkInfo = apkInfo,
                     onLanguageChange = onLanguageChange,
-                    onDarkModeChange = onDarkModeChange,
+                    onThemeModeChange = onThemeModeChange,
                     onInspect = { apkInspectLauncher.launch(arrayOf("application/*")) },
                     onStorageAccess = { requestFileAccess() }
                 )
@@ -605,7 +656,7 @@ fun ZipnexApp(
 fun FilesScreen(
     language: String,
     currentDir: DocumentFile?,
-    files: List<DocumentFile>,
+    files: List<FileItem>,
     onChooseFolder: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocumentFile) -> Unit,
@@ -636,8 +687,8 @@ fun FilesScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(files, key = { it.uri.toString() }) { file ->
-                    FileRow(file = file, onOpen = { onOpen(file) }, onLongPress = { onLongPress(file) })
+                items(files, key = { it.document.uri.toString() }) { item ->
+                    FileRow(item = item, onOpen = { onOpen(item.document) }, onLongPress = { onLongPress(item.document) })
                 }
             }
         }
@@ -646,7 +697,7 @@ fun FilesScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileRow(file: DocumentFile, onOpen: () -> Unit, onLongPress: () -> Unit) {
+fun FileRow(item: FileItem, onOpen: () -> Unit, onLongPress: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -655,10 +706,10 @@ fun FileRow(file: DocumentFile, onOpen: () -> Unit, onLongPress: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            if (file.isDirectory) Icons.Default.Folder
-            else if (isTextFile(file.name)) Icons.Default.Description
-            else if (file.name?.lowercase()?.endsWith(".zip") == true ||
-                file.name?.lowercase()?.endsWith(".apk") == true
+            if (item.isDirectory) Icons.Default.Folder
+            else if (isTextFile(item.name)) Icons.Default.Description
+            else if (item.name.lowercase().endsWith(".zip") ||
+                item.name.lowercase().endsWith(".apk")
             ) Icons.Default.Archive
             else Icons.Default.InsertDriveFile,
             contentDescription = null,
@@ -667,9 +718,9 @@ fun FileRow(file: DocumentFile, onOpen: () -> Unit, onLongPress: () -> Unit) {
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(file.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (file.isDirectory) "Folder" else humanSize(file.length()),
+                if (item.isDirectory) "Folder" else humanSize(item.size),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -681,7 +732,7 @@ fun FileRow(file: DocumentFile, onOpen: () -> Unit, onLongPress: () -> Unit) {
 fun SearchScreen(
     language: String,
     query: String,
-    results: List<DocumentFile>,
+    results: List<FileItem>,
     onQueryChange: (String) -> Unit,
     onOpen: (DocumentFile) -> Unit
 ) {
@@ -701,8 +752,8 @@ fun SearchScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(results, key = { it.uri.toString() }) { file ->
-                    FileRow(file = file, onOpen = { onOpen(file) }, onLongPress = {})
+                items(results, key = { it.document.uri.toString() }) { item ->
+                    FileRow(item = item, onOpen = { onOpen(item.document) }, onLongPress = {})
                 }
             }
         }
@@ -743,10 +794,10 @@ fun EditorScreen(
 @Composable
 fun SettingsScreen(
     language: String,
-    darkMode: Boolean,
+    themeMode: String,
     apkInfo: String,
     onLanguageChange: (String) -> Unit,
-    onDarkModeChange: (Boolean) -> Unit,
+    onThemeModeChange: (String) -> Unit,
     onInspect: () -> Unit,
     onStorageAccess: () -> Unit
 ) {
@@ -773,8 +824,23 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(tr(language, "dark"))
-                Switch(checked = darkMode, onCheckedChange = onDarkModeChange)
+                Column {
+                    Text(tr(language, "dark"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "system" to tr(language, "themeSystem"),
+                            "light" to tr(language, "themeLight"),
+                            "dark" to tr(language, "themeDark")
+                        ).forEach { (value, label) ->
+                            FilterChip(
+                                selected = themeMode == value,
+                                onClick = { onThemeModeChange(value) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(24.dp))
             Text(tr(language, "storageAccess"), style = MaterialTheme.typography.titleMedium)
@@ -807,6 +873,21 @@ fun openInputStream(context: Context, uri: Uri): InputStream? =
         context.contentResolver.openInputStream(uri)
     }
 
+fun readTextLimited(context: Context, uri: Uri, maxChars: Int = 2 * 1024 * 1024): String {
+    val input = openInputStream(context, uri) ?: error("Cannot open file")
+    return input.bufferedReader().use { reader ->
+        val output = StringBuilder(minOf(maxChars, 16 * 1024))
+        val buffer = CharArray(8 * 1024)
+        while (output.length < maxChars) {
+            val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - output.length))
+            if (count < 0) break
+            output.append(buffer, 0, count)
+        }
+        if (reader.read() != -1) error("Text file is larger than 2 MB")
+        output.toString()
+    }
+}
+
 fun openOutputStream(context: Context, uri: Uri, truncate: Boolean = true): OutputStream? =
     if (uri.scheme == "file") {
         uri.path?.let { FileOutputStream(it, !truncate) }
@@ -836,7 +917,10 @@ fun isTextFile(name: String?): Boolean {
     return n.endsWith(".txt") || n.endsWith(".json") || n.endsWith(".xml") ||
         n.endsWith(".kt") || n.endsWith(".java") || n.endsWith(".js") ||
         n.endsWith(".html") || n.endsWith(".css") || n.endsWith(".md") ||
-        n.endsWith(".smali") || n.endsWith(".properties") || n.endsWith(".gradle")
+        n.endsWith(".smali") || n.endsWith(".properties") || n.endsWith(".gradle") ||
+        n.endsWith(".kts") || n.endsWith(".ini") || n.endsWith(".cfg") ||
+        n.endsWith(".lua") || n.endsWith(".py") || n.endsWith(".sh") ||
+        n.endsWith(".toml") || n.endsWith(".yaml") || n.endsWith(".yml")
 }
 
 fun humanSize(bytes: Long): String {
@@ -849,31 +933,40 @@ fun humanSize(bytes: Long): String {
     return if (value < 1000) "$value ${ci.current()}B" else "$value ${ci.current()}B"
 }
 
-suspend fun searchFiles(context: Context, root: DocumentFile, query: String): List<DocumentFile> {
+suspend fun searchFiles(context: Context, root: DocumentFile, query: String): List<FileItem> {
     val result = mutableListOf<DocumentFile>()
     val needle = query.lowercase(Locale.ROOT)
-
-    fun walk(dir: DocumentFile) {
-        if (result.size >= 500) return
-        dir.listFiles().forEach { file ->
-            if (result.size >= 500) return
+    val pending = ArrayDeque<Pair<DocumentFile, Int>>()
+    pending.addLast(root to 0)
+    var visited = 0
+    var contentChecks = 0
+    while (pending.isNotEmpty() && visited < 4_000 && result.size < 300) {
+        currentCoroutineContext().ensureActive()
+        val (dir, depth) = pending.removeLast()
+        if (depth > 16) continue
+        val children = try { dir.listFiles() } catch (_: Exception) { emptyArray() }
+        for (file in children) {
+            currentCoroutineContext().ensureActive()
+            visited++
+            if (visited % 64 == 0) delay(1)
+            if (visited > 4_000 || result.size >= 300) break
             val name = file.name.orEmpty()
             var match = name.lowercase(Locale.ROOT).contains(needle)
-            if (!match && isTextFile(name) && file.length() <= 2 * 1024 * 1024) {
+            if (!match && contentChecks < 24 && isTextFile(name)) {
+                contentChecks++
                 try {
-                    val text = openInputStream(context, file.uri)?.bufferedReader()?.use {
-                        it.readText()
-                    }.orEmpty()
+                    val text = readTextLimited(context, file.uri, maxChars = 64 * 1024)
                     match = text.lowercase(Locale.ROOT).contains(needle)
-                } catch (_: Exception) {
-                }
+                } catch (_: Exception) { }
             }
             if (match) result.add(file)
-            if (file.isDirectory) walk(file)
+            if (file.isDirectory && depth < 16) pending.addLast(file to depth + 1)
         }
     }
-    walk(root)
-    return result
+    return result.map { document ->
+        val folder = document.isDirectory
+        FileItem(document, document.name.orEmpty(), folder, if (folder) 0L else document.length())
+    }
 }
 
 fun copyDocument(context: Context, source: DocumentFile, destination: DocumentFile): Boolean {
@@ -900,11 +993,15 @@ fun copyDocument(context: Context, source: DocumentFile, destination: DocumentFi
 
 fun extractZip(context: Context, archive: DocumentFile, destination: DocumentFile): String {
     var count = 0
+    var expandedBytes = 0L
+    val maxEntries = 20_000
+    val maxExpandedBytes = 512L * 1024 * 1024
     return try {
         openInputStream(context, archive.uri)?.use { input ->
             ZipInputStream(input).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
+                    if (++count > maxEntries) return "Archive has too many entries"
                     val cleanName = entry.name.replace('\\', '/')
                         .split('/')
                         .filter { it.isNotBlank() && it != ".." }
@@ -930,11 +1027,17 @@ fun extractZip(context: Context, archive: DocumentFile, destination: DocumentFil
                             ?: continue
                         openOutputStream(context, file.uri)?.use { output ->
                             BufferedOutputStream(output).use { buffered ->
-                                zip.copyTo(buffered)
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read < 0) break
+                                    expandedBytes += read
+                                    if (expandedBytes > maxExpandedBytes) return "Archive expands beyond 512 MB safety limit"
+                                    buffered.write(buffer, 0, read)
+                                }
                             }
                         }
                     }
-                    count++
                 }
             }
         }
