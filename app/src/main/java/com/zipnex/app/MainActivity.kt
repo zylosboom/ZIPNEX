@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +79,10 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 "light" -> false
                 else -> isSystemInDarkTheme()
+            }
+            SideEffect {
+                window.statusBarColor = if (darkMode) android.graphics.Color.rgb(13, 10, 20) else android.graphics.Color.rgb(248, 245, 252)
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !darkMode
             }
             ZipnexTheme(darkTheme = darkMode) {
                 ZipnexApp(
